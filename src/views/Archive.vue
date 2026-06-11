@@ -13,7 +13,9 @@ import {
   STATE_NAMES, 
   STATE_COLORS, 
   ARCHIVE_REASON_NAMES,
-  ArchiveReason
+  STATE_ORDER,
+  ArchiveReason,
+  DiaryState
 } from '@/types'
 import type { ArchivedDiary } from '@/types'
 
@@ -23,9 +25,12 @@ const userStore = useUserStore()
 const { itemsByRarity, useItem } = useItems()
 
 const canvasRef = ref<HTMLCanvasElement | null>(null)
+const afterCanvasRef = ref<HTMLCanvasElement | null>(null)
 const selectedArchivedId = ref<string | null>(null)
 const showRestoreConfirm = ref(false)
 const showRepairSelector = ref(false)
+const showCompareMode = ref(true)
+const selectedPreviewItemId = ref<string | null>(null)
 const keyword = ref('')
 const filterOwner = ref<string>('')
 const filterType = ref<string>('')
@@ -129,6 +134,33 @@ const availableRepairItems = computed(() => {
   return items
 })
 
+const selectedPreviewItem = computed(() => {
+  if (!selectedPreviewItemId.value) return null
+  return availableRepairItems.value.find(i => i.item.id === selectedPreviewItemId.value)?.item || null
+})
+
+const repairedDiary = computed(() => {
+  if (!selectedArchive.value || !selectedPreviewItem.value) return null
+  return selectedPreviewItem.value.effect(selectedArchive.value.diary)
+})
+
+const afterStateName = computed(() => {
+  if (!repairedDiary.value) return ''
+  return STATE_NAMES[repairedDiary.value.state]
+})
+
+const afterStateColor = computed(() => {
+  if (!repairedDiary.value) return '#000'
+  return STATE_COLORS[repairedDiary.value.state]
+})
+
+const stateImproved = computed(() => {
+  if (!selectedArchive.value || !repairedDiary.value) return false
+  const beforeIndex = STATE_ORDER.indexOf(selectedArchive.value.diary.state)
+  const afterIndex = STATE_ORDER.indexOf(repairedDiary.value.state)
+  return afterIndex < beforeIndex
+})
+
 function renderPreview() {
   if (!canvasRef.value || !selectedArchive.value) return
   const ctx = canvasRef.value.getContext('2d')
@@ -138,18 +170,50 @@ function renderPreview() {
   renderPipeline.render(selectedArchive.value.diary, ctx, undefined, decayRate)
 }
 
+function renderAfterPreview() {
+  if (!afterCanvasRef.value || !repairedDiary.value) return
+  const ctx = afterCanvasRef.value.getContext('2d')
+  if (!ctx) return
+  
+  const decayRate = selectedDiaryType.value?.decayRate || 1
+  renderPipeline.render(repairedDiary.value, ctx, undefined, decayRate)
+}
+
 let renderInterval: number | null = null
+
+function renderBoth() {
+  renderPreview()
+  if (showCompareMode.value) {
+    renderAfterPreview()
+  }
+}
 
 onMounted(async () => {
   await pluginLoader.loadAll()
   if (filteredArchives.value.length > 0) {
     selectedArchivedId.value = filteredArchives.value[0].id
   }
-  renderInterval = window.setInterval(renderPreview, 1000)
+  renderInterval = window.setInterval(renderBoth, 1000)
 })
 
 watch(selectedArchivedId, () => {
-  setTimeout(renderPreview, 50)
+  setTimeout(renderBoth, 50)
+})
+
+watch(availableRepairItems, (items) => {
+  if (items.length > 0 && !selectedPreviewItemId.value) {
+    selectedPreviewItemId.value = items[0].item.id
+  } else if (items.length === 0) {
+    selectedPreviewItemId.value = null
+  }
+}, { immediate: true })
+
+watch(selectedPreviewItemId, () => {
+  setTimeout(renderAfterPreview, 50)
+})
+
+watch(showCompareMode, () => {
+  setTimeout(renderBoth, 50)
 })
 
 watch(filteredArchives, (newArchives) => {
@@ -386,13 +450,120 @@ function goBack() {
         </div>
 
         <template v-else>
-          <div class="crt-container rounded-lg overflow-hidden border-2" :style="{ borderColor: stateColor }">
+          <div class="mb-4 flex items-center justify-between">
+            <div class="flex items-center gap-3">
+              <span class="text-sm font-vt323 text-gray-400">预览模式:</span>
+              <button
+                class="btn-pixel text-sm px-3 py-1"
+                :class="!showCompareMode ? 'text-diary-gold border-diary-gold' : 'text-gray-400 border-gray-600'"
+                @click="showCompareMode = false"
+              >
+                单图
+              </button>
+              <button
+                class="btn-pixel text-sm px-3 py-1"
+                :class="showCompareMode ? 'text-diary-gold border-diary-gold' : 'text-gray-400 border-gray-600'"
+                @click="showCompareMode = true"
+              >
+                🆚 对照
+              </button>
+            </div>
+          </div>
+
+          <div v-if="!showCompareMode" class="crt-container rounded-lg overflow-hidden border-2" :style="{ borderColor: stateColor }">
             <canvas
               ref="canvasRef"
               width="800"
               height="450"
               class="w-full h-auto block"
             ></canvas>
+          </div>
+
+          <div v-else class="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div class="space-y-2">
+              <div class="flex items-center justify-between">
+                <span class="text-sm font-vt323 text-gray-400">修复前</span>
+                <span 
+                  class="state-indicator text-xs"
+                  :style="{ color: stateColor, borderColor: stateColor }"
+                >
+                  {{ stateName }}
+                </span>
+              </div>
+              <div class="crt-container rounded-lg overflow-hidden border-2" :style="{ borderColor: stateColor }">
+                <canvas
+                  ref="canvasRef"
+                  width="800"
+                  height="450"
+                  class="w-full h-auto block"
+                ></canvas>
+              </div>
+            </div>
+
+            <div class="space-y-2">
+              <div class="flex items-center justify-between">
+                <span class="text-sm font-vt323 text-diary-fresh">修复后</span>
+                <span 
+                  v-if="repairedDiary"
+                  class="state-indicator text-xs"
+                  :style="{ color: afterStateColor, borderColor: afterStateColor }"
+                >
+                  {{ afterStateName }}
+                </span>
+                <span v-else class="text-xs text-gray-500 font-vt323">
+                  请选择道具
+                </span>
+              </div>
+              <div 
+                class="crt-container rounded-lg overflow-hidden border-2"
+                :style="{ borderColor: repairedDiary ? afterStateColor : '#374151' }"
+              >
+                <canvas
+                  ref="afterCanvasRef"
+                  width="800"
+                  height="450"
+                  class="w-full h-auto block"
+                ></canvas>
+                <div v-if="!repairedDiary" class="absolute inset-0 flex items-center justify-center bg-black/50">
+                  <p class="text-gray-400 font-vt323 text-sm">选择修复道具预览效果</p>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div v-if="showCompareMode" class="mt-4 bg-gray-900/60 rounded-lg p-4 border border-gray-800">
+            <h4 class="font-vt323 text-sm text-gray-400 mb-3">
+              🛠️ 选择修复道具预览效果
+            </h4>
+            <div v-if="availableRepairItems.length === 0" class="text-center py-4">
+              <p class="text-gray-500 font-vt323 text-sm">
+                没有可用的修复道具
+              </p>
+            </div>
+            <div v-else class="flex flex-wrap gap-2">
+              <button
+                v-for="{ item, count } in availableRepairItems"
+                :key="item.id"
+                class="item-card flex items-center gap-2 px-3 py-2 rounded border-2 transition-all"
+                :class="[
+                  item.rarity,
+                  selectedPreviewItemId === item.id ? 'ring-2 ring-diary-gold ring-offset-2 ring-offset-gray-900' : ''
+                ]"
+                @click="selectedPreviewItemId = item.id"
+              >
+                <span class="text-lg">{{ item.icon }}</span>
+                <div class="text-left">
+                  <div class="font-vt323 text-sm">{{ item.name }}</div>
+                  <div class="text-xs text-gray-500">x{{ count }}</div>
+                </div>
+              </button>
+            </div>
+            <div v-if="repairedDiary && stateImproved" class="mt-3 text-sm text-diary-fresh font-vt323">
+              ✨ 使用 {{ selectedPreviewItem?.name }} 可将状态从「{{ stateName }}」恢复到「{{ afterStateName }}」
+            </div>
+            <div v-else-if="repairedDiary && !stateImproved" class="mt-3 text-sm text-gray-500 font-vt323">
+              ⚠️ 该道具对此档案效果不明显
+            </div>
           </div>
 
           <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
